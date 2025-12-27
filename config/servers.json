@@ -1,0 +1,14 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "News Scrapers DB",
+      "Group": "Servers",
+      "Host": "postgres",
+      "Port": 5432,
+      "MaintenanceDB": "news_scrapers",
+      "Username": "scraper",
+      "SSLMode": "prefer",
+      "PassFile": "/pgpass"
+    }
+  }
+}

@@ -1,0 +1,116 @@
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:16-alpine
+    container_name: news_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-scraper}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-news_scrapers}
+      # Performance tuning
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    volumes:
+      # Persistent data storage
+      - postgres_data:/var/lib/postgresql/data
+      # Initialization scripts (run once on first start)
+      - ./init:/docker-entrypoint-initdb.d:ro
+      # Custom PostgreSQL configuration
+      - ./config/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    command: postgres -c config_file=/etc/postgresql/postgresql.conf
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-scraper} -d ${POSTGRES_DB:-news_scrapers}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - news_network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # pgAdmin Web UI (optional - comment out if not needed)
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: news_pgadmin
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@localhost}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin}
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+      - ./config/servers.json:/pgadmin4/servers.json:ro
+    ports:
+      - "5050:80"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - news_network
+    profiles:
+      - admin  # Only starts with: docker compose --profile admin up
+
+  # Automated backup service
+  backup:
+    image: postgres:16-alpine
+    container_name: news_backup
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-scraper}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-news_scrapers}
+      POSTGRES_HOST: postgres
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
+    volumes:
+      - ./backups:/backups
+      - ./scripts/backup.sh:/backup.sh:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo "Backup service started. Running daily at 2:00 AM..."
+        while true; do
+          # Calculate seconds until next 2:00 AM
+          current_hour=$$(date +%H)
+          current_min=$$(date +%M)
+          current_sec=$$(date +%S)
+
+          if [ $$current_hour -lt 2 ]; then
+            wait_hours=$$((2 - current_hour - 1))
+          else
+            wait_hours=$$((26 - current_hour - 1))
+          fi
+          wait_mins=$$((60 - current_min - 1))
+          wait_secs=$$((60 - current_sec))
+          total_wait=$$((wait_hours * 3600 + wait_mins * 60 + wait_secs))
+
+          echo "Next backup in $$total_wait seconds (at 2:00 AM)"
+          sleep $$total_wait
+
+          echo "Starting backup at $$(date)"
+          /backup.sh
+        done
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - news_network
+    profiles:
+      - backup  # Only starts with: docker compose --profile backup up
+
+volumes:
+  postgres_data:
+    name: news_scrapers_postgres_data
+  pgadmin_data:
+    name: news_scrapers_pgadmin_data
+
+networks:
+  news_network:
+    name: news_scrapers_network
+    driver: bridge
